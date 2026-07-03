@@ -65,7 +65,8 @@ def eval_cmd(
     console.print(table)
     console.print(f"gold-page resolution: {report['gold_resolution']}")
     if report.get("caveat"):
-        console.print(f"[yellow]⚠ {report['caveat']}[/yellow]")
+        # plain ASCII: legacy Windows consoles (cp1252) choke on unicode symbols
+        console.print(f"[yellow]WARNING: {report['caveat']}[/yellow]")
     console.print(f"written: results/ablation1_{backend}.md + .json")
 
 

@@ -226,5 +226,5 @@ def render_markdown(report: dict) -> str:
         *rows,
     ]
     if report.get("caveat"):
-        lines += ["", f"> ⚠ {report['caveat']}"]
+        lines += ["", f"> WARNING: {report['caveat']}"]
     return "\n".join(lines) + "\n"
