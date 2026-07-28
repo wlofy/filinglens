@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+
+import numpy as np
 
 from ..baseline.text_rag import HashedBowEmbedder, TextRagIndex, chunk_pages
 from ..config import Config
@@ -115,6 +117,36 @@ def make_visual_embedder(backend: str):
     raise ValueError(f"Unknown backend: {backend!r} (expected 'mock' or 'colpali')")
 
 
+def embed_pages_cached(embedder, pages: list[Page], cfg: Config, verbose: bool = True) -> list[np.ndarray]:
+    """Embed pages, caching per (backend, doc) so a crash downstream doesn't cost a re-embed.
+
+    Page embeddings are the expensive part of a GPU run (minutes) and depend only on
+    the page image and the model — so they survive any change to the eval logic.
+    """
+    cache_dir = cfg.index_dir / embedder.name
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    by_doc: dict[str, list[Page]] = defaultdict(list)
+    for page in pages:
+        by_doc[page.doc_id].append(page)
+
+    mats: dict[tuple[str, int], np.ndarray] = {}
+    for doc_id, doc_pages in by_doc.items():
+        path = cache_dir / f"{doc_id}.npz"
+        if path.exists():
+            with np.load(path) as z:
+                cached = {int(k): z[k] for k in z.files}
+            if all(p.page_num in cached for p in doc_pages):
+                if verbose:
+                    print(f"  embeddings cached: {doc_id} ({len(doc_pages)} pages)")
+                mats.update({(doc_id, p.page_num): cached[p.page_num] for p in doc_pages})
+                continue
+        embedded = embedder.embed_pages(doc_pages)
+        np.savez(path, **{str(p.page_num): m for p, m in zip(doc_pages, embedded)})
+        mats.update({(doc_id, p.page_num): m for p, m in zip(doc_pages, embedded)})
+
+    return [mats[p.key] for p in pages]
+
+
 def run_ablation1(
     cfg: Config,
     backend: str = "mock",
@@ -151,7 +183,7 @@ def run_ablation1(
 
     visual_embedder = make_visual_embedder(backend)
     store = MultiVectorStore()
-    store.add_batch(all_pages, visual_embedder.embed_pages(all_pages))
+    store.add_batch(all_pages, embed_pages_cached(visual_embedder, all_pages, cfg, verbose=verbose))
 
     text_embedder = HashedBowEmbedder()
     text_index = TextRagIndex(text_embedder)
