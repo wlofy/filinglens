@@ -14,8 +14,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-# Real visual retrieval (GPU strongly recommended)
-colpali = ["colpali-engine>=0.3.1", "torch>=2.2", "pillow>=10.0"]
+# Real visual retrieval (GPU strongly recommended). ColQwen2 lives in transformers
+# itself from 5.0 on; the standalone colpali-engine pins torch<2.7 and is unusable
+# on current GPU images.
+colpali = ["transformers>=5.0", "torch>=2.5", "pillow>=10.0"]
 # Real text-RAG baseline embeddings
 st = ["sentence-transformers>=3.0"]
 

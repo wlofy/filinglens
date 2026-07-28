@@ -1,10 +1,14 @@
-"""Real visual retrieval backend via colpali-engine (ColQwen2).
+"""Real visual retrieval backend: ColQwen2 via transformers' first-party classes.
 
 Requires the `colpali` extra: pip install -e .[colpali]
 GPU strongly recommended; CPU works for tiny corpora but is painfully slow.
+First run downloads ~5GB of weights from HuggingFace.
 
-NOTE: written against colpali-engine 0.3.x; untested on machines without a
-GPU. First run downloads ~5GB of weights from HuggingFace.
+NOTE: uses transformers.ColQwen2ForRetrieval (transformers >=5.0), NOT the
+separate colpali-engine package. colpali-engine pins torch<2.7, which makes it
+uninstallable on current GPU images; the model is maintained in transformers
+itself now. The weights repo differs accordingly: the transformers-native
+classes load the `-hf` variant.
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ import numpy as np
 
 from .base import Page
 
-_MODEL_NAME = "vidore/colqwen2-v1.0"
+_MODEL_NAME = "vidore/colqwen2-v1.0-hf"
 
 
 class ColPaliEmbedder:
@@ -23,7 +27,7 @@ class ColPaliEmbedder:
     def __init__(self, model_name: str = _MODEL_NAME, device: str | None = None, batch_size: int = 4):
         try:
             import torch
-            from colpali_engine.models import ColQwen2, ColQwen2Processor
+            from transformers import ColQwen2ForRetrieval, ColQwen2Processor
         except ImportError as e:
             raise ImportError(
                 "colpali backend needs extras: pip install -e .[colpali]"
@@ -32,10 +36,13 @@ class ColPaliEmbedder:
         self._torch = torch
         self.batch_size = batch_size
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-        self.model = ColQwen2.from_pretrained(model_name, torch_dtype=dtype).to(self.device).eval()
+        # bf16 needs Ampere+ (sm_80). On Turing (T4) it is emulated and much slower, so use fp16.
+        if self.device.startswith("cuda"):
+            dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        else:
+            dtype = torch.float32
+        self.model = ColQwen2ForRetrieval.from_pretrained(model_name, dtype=dtype).to(self.device).eval()
         self.processor = ColQwen2Processor.from_pretrained(model_name)
-        self.dim = self.model.dim
 
     def _to_numpy(self, embeddings) -> list[np.ndarray]:
         out = []
@@ -60,14 +67,17 @@ class ColPaliEmbedder:
         for i in range(0, len(pages), self.batch_size):
             batch = pages[i : i + self.batch_size]
             images = [Image.open(p.image_path) for p in batch]
+            # flush: notebooks block-buffer stdout, so progress would otherwise appear only at the end
+            print(f"\r  embedding pages {i + len(batch)}/{len(pages)}", end="", flush=True)
             inputs = self.processor.process_images(images).to(self.device)
             with self._torch.no_grad():
-                embs = self.model(**inputs)
+                embs = self.model(**inputs).embeddings
             mats.extend(self._to_numpy(embs))
+        print()
         return mats
 
     def embed_query(self, query: str) -> np.ndarray:
         inputs = self.processor.process_queries([query]).to(self.device)
         with self._torch.no_grad():
-            embs = self.model(**inputs)
+            embs = self.model(**inputs).embeddings
         return self._to_numpy(embs)[0]
